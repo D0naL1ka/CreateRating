@@ -15,17 +15,45 @@ public partial class Form1 : Form
 
         menuBuild9.Click += (_, _) => BuildRating(AdmissionGrade.Grade9, "рейтинг_9клас.xlsm");
         menuBuild11.Click += (_, _) => BuildRating(AdmissionGrade.Grade11, "рейтинг_11клас.xlsm");
-        menuUpdate9.Click += (_, _) => UpdateRating(AdmissionGrade.Grade9);
-        menuUpdate11.Click += (_, _) => UpdateRating(AdmissionGrade.Grade11);
+        menuUpdate9.Click += (_, _) => UpdateRating(AdmissionGrade.Grade9,
+            "Оберіть файл рейтингу 9 класу для оновлення", "рейтинг_9клас_оновлено.xlsm");
+        menuUpdate11.Click += (_, _) => UpdateRating(AdmissionGrade.Grade11,
+            "Оберіть файл рейтингу 11 класу для оновлення", "рейтинг_11клас_оновлено.xlsm");
 
         menuScores9.Click += (_, _) => ApplyScoresGrade9();
         menuScores11.Click += (_, _) => ApplyScoresGrade11();
 
         menuPoints9.Click += (_, _) => ApplyPointsGrade9();
         menuPoints11.Click += (_, _) => ApplyPointsGrade11();
+
+        menuSummary9.Click += (_, _) => BuildScoreSummary(AdmissionGrade.Grade9, "Відомість_оцінок_9клас.xlsx");
+        menuSummary11.Click += (_, _) => BuildScoreSummary(AdmissionGrade.Grade11, "Відомість_оцінок_11клас.xlsx");
+
+        // Додатковий набір (ДН1) — 9 та 11 класи
+        menuAddIntakeBuild9.Click += (_, _) => BuildRating(AdmissionGrade.Grade9, "рейтинг_9клас_додатковий_набір.xlsm", intakeTag: "ДН1");
+        menuAddIntakeUpdate9.Click += (_, _) => UpdateRating(AdmissionGrade.Grade9,
+            "Оберіть файл рейтингу 9 класу (додатковий набір) для оновлення",
+            "рейтинг_9клас_додатковий_набір_оновлено.xlsm", intakeTag: "ДН1");
+        menuAddIntakeScores9.Click += (_, _) => ApplyScoresGrade9(
+            "Оберіть файл рейтингу 9 класу (додатковий набір) для оновлення оцінок");
+
+        menuAddIntakeBuild11.Click += (_, _) => BuildRating(AdmissionGrade.Grade11, "рейтинг_11клас_додатковий_набір.xlsm", intakeTag: "ДН1");
+        menuAddIntakeUpdate11.Click += (_, _) => UpdateRating(AdmissionGrade.Grade11,
+            "Оберіть файл рейтингу 11 класу (додатковий набір) для оновлення",
+            "рейтинг_11клас_додатковий_набір_оновлено.xlsm", intakeTag: "ДН1");
+        menuAddIntakeScores11.Click += (_, _) => ApplyScoresGrade11(
+            "Оберіть файл рейтингу 11 класу (додатковий набір) для оновлення оцінок");
+
+        // Додатковий набір - 2 (ДН2) — лише 9 клас
+        menuAddIntake2Build9.Click += (_, _) => BuildRating(AdmissionGrade.Grade9, "рейтинг_9клас_додатковий_набір_2.xlsm", intakeTag: "ДН2");
+        menuAddIntake2Update9.Click += (_, _) => UpdateRating(AdmissionGrade.Grade9,
+            "Оберіть файл рейтингу 9 класу (додатковий набір - 2) для оновлення",
+            "рейтинг_9клас_додатковий_набір_2_оновлено.xlsm", intakeTag: "ДН2");
+        menuAddIntake2Scores9.Click += (_, _) => ApplyScoresGrade9(
+            "Оберіть файл рейтингу 9 класу (додатковий набір - 2) для оновлення оцінок");
     }
 
-    private void BuildRating(AdmissionGrade grade, string defaultFileName)
+    private void BuildRating(AdmissionGrade grade, string defaultFileName, string? intakeTag = null)
     {
         using var exportDlg = new OpenFileDialog
         {
@@ -37,11 +65,11 @@ public partial class Form1 : Form
         string sourcePath = exportDlg.FileName;
 
         RunBackground(
-            () => MergeLogic.BuildRatingWorkbook(sourcePath, grade),
+            () => MergeLogic.BuildRatingWorkbook(sourcePath, grade, intakeTag),
             (workbook, result) => SaveRatingWorkbook(workbook, result, vbaSourcePath: null, defaultFileName));
     }
 
-    private void UpdateRating(AdmissionGrade grade)
+    private void UpdateRating(AdmissionGrade grade, string dialogTitle, string defaultFileName, string? intakeTag = null)
     {
         using var exportDlg = new OpenFileDialog
         {
@@ -52,21 +80,16 @@ public partial class Form1 : Form
 
         using var targetDlg = new OpenFileDialog
         {
-            Title = grade == AdmissionGrade.Grade9
-                ? "Оберіть файл рейтингу 9 класу для оновлення"
-                : "Оберіть файл рейтингу 11 класу для оновлення",
+            Title = dialogTitle,
             Filter = "Excel файли (*.xlsx;*.xlsm)|*.xlsx;*.xlsm"
         };
         if (targetDlg.ShowDialog() != DialogResult.OK) return;
 
         string sourcePath = exportDlg.FileName;
         string targetPath = targetDlg.FileName;
-        string defaultFileName = grade == AdmissionGrade.Grade9
-            ? "рейтинг_9клас_оновлено.xlsm"
-            : "рейтинг_11клас_оновлено.xlsm";
 
         RunBackground(
-            () => MergeLogic.Merge(sourcePath, targetPath, grade),
+            () => MergeLogic.Merge(sourcePath, targetPath, grade, intakeTag),
             (workbook, result) => SaveRatingWorkbook(workbook, result, vbaSourcePath: targetPath, defaultFileName));
     }
 
@@ -162,11 +185,11 @@ public partial class Form1 : Form
                 "Не вдалося зберегти", MessageBoxButtons.OK, MessageBoxIcon.Error);
         }
     }
-    private void ApplyScoresGrade9()
+    private void ApplyScoresGrade9(string? ratingDialogTitle = null)
     {
         using var ratingDlg = new OpenFileDialog
         {
-            Title = "Оберіть файл рейтингу 9 класу для оновлення оцінок",
+            Title = ratingDialogTitle ?? "Оберіть файл рейтингу 9 класу для оновлення оцінок",
             Filter = "Excel файли (*.xlsx;*.xlsm)|*.xlsx;*.xlsm"
         };
         if (ratingDlg.ShowDialog() != DialogResult.OK) return;
@@ -183,11 +206,11 @@ public partial class Form1 : Form
             ratingDlg.FileName);
     }
 
-    private void ApplyScoresGrade11()
+    private void ApplyScoresGrade11(string? ratingDialogTitle = null)
     {
         using var ratingDlg = new OpenFileDialog
         {
-            Title = "Оберіть файл рейтингу 11 класу для оновлення оцінок",
+            Title = ratingDialogTitle ?? "Оберіть файл рейтингу 11 класу для оновлення оцінок",
             Filter = "Excel файли (*.xlsx;*.xlsm)|*.xlsx;*.xlsm"
         };
         if (ratingDlg.ShowDialog() != DialogResult.OK) return;
@@ -313,6 +336,63 @@ public partial class Form1 : Form
                 FriendlyError(ex) + "\n\nСпробуйте зберегти під іншою назвою або в іншу папку.",
                 "Не вдалося зберегти", MessageBoxButtons.OK, MessageBoxIcon.Error);
         }
+    }
+
+    private void BuildScoreSummary(AdmissionGrade grade, string defaultFileName)
+    {
+        using var ratingDlg = new OpenFileDialog
+        {
+            Title = grade == AdmissionGrade.Grade9
+                ? "Оберіть файл рейтингу 9 класу"
+                : "Оберіть файл рейтингу 11 класу",
+            Filter = "Excel файли (*.xlsx;*.xlsm)|*.xlsx;*.xlsm"
+        };
+        if (ratingDlg.ShowDialog() != DialogResult.OK) return;
+
+        string ratingPath = ratingDlg.FileName;
+
+        SetBusyState(true);
+
+        Task.Run(() => ScoreSummary.BuildScoreSummary(ratingPath, grade)).ContinueWith(t =>
+        {
+            Invoke(() =>
+            {
+                SetBusyState(false);
+
+                if (t.IsFaulted)
+                {
+                    var ex = t.Exception?.GetBaseException() ?? new Exception("Невідома помилка.");
+                    MessageBox.Show(FriendlyError(ex),
+                        "Помилка обробки — виправте файл і спробуйте ще раз",
+                        MessageBoxButtons.OK, MessageBoxIcon.Error);
+                    return;
+                }
+
+                var (workbook, result) = t.Result;
+
+                using var saveDlg = new SaveFileDialog
+                {
+                    Title = "Куди зберегти зведену відомість оцінок",
+                    Filter = "Excel файл (*.xlsx)|*.xlsx",
+                    FileName = defaultFileName
+                };
+                if (saveDlg.ShowDialog() != DialogResult.OK) return;
+
+                try
+                {
+                    workbook.SaveAs(saveDlg.FileName);
+                    MessageBox.Show(
+                        $"Готово!\nАркушів оброблено: {result.SheetsScanned}\nУнікальних вступників: {result.UniqueApplicants}",
+                        "Готово", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                }
+                catch (Exception ex)
+                {
+                    MessageBox.Show(
+                        FriendlyError(ex) + "\n\nСпробуйте зберегти під іншою назвою або в іншу папку.",
+                        "Не вдалося зберегти", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                }
+            });
+        });
     }
 
     private void SetBusyState(bool busy)

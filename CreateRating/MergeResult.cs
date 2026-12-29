@@ -89,6 +89,7 @@ internal static class MergeLogic
         ["Землевпорядкування"] = "зв",
         ["Туризм"] = "т",
         ["Організація перевезень та управління на автомобільному транспорті"] = "тт",
+        ["Організація перевезень та управління автомобільним транспортом"] = "тт", // <-- ДОДАНО НОВИЙ ВАРІАНТ
     };
 
     private static readonly string[] AllCodes =
@@ -208,7 +209,7 @@ internal static class MergeLogic
     private static string BuildCodesText(Applicant app) => string.Join(", ", BuildCodesList(app));
 
     private static (List<string> Order, Dictionary<string, Applicant> Applicants) ParseSource(
-        string sourcePath, MergeResult result, AdmissionGrade grade)
+        string sourcePath, MergeResult result, AdmissionGrade grade, string? intakeTag = null)
     {
         using var wbSrc = OpenWorkbookShared(sourcePath);
         var wsSrc = wbSrc.Worksheet(1);
@@ -243,6 +244,15 @@ internal static class MergeLogic
             string pib = wsSrc.Cell(r, colPib).GetString().Trim();
             if (kpFull.Length == 0 || pib.Length == 0) continue;
             if (!kpFull.Contains("Правобережний кампус", StringComparison.OrdinalIgnoreCase)) continue;
+
+            // ДОДАНО: підтримка кількох хвиль "додаткового набору", позначених міткою "ДНx" у назві КП
+            // (напр. "ДН1", "ДН2"). Звичайний набір виключає БУДЬ-ЯКУ позначену заявку;
+            // кожна хвиля додаткового набору бере лише заявки зі своєю конкретною міткою.
+            bool hasAnyIntakeTag = Regex.IsMatch(kpFull, @"ДН\d+", RegexOptions.IgnoreCase);
+            bool matchesRequestedTag = intakeTag != null && kpFull.Contains(intakeTag, StringComparison.OrdinalIgnoreCase);
+
+            if (intakeTag == null && hasAnyIntakeTag) continue;
+            if (intakeTag != null && !matchesRequestedTag) continue;
 
             string basis = wsSrc.Cell(r, colBasis).GetString().Trim();
             if (!MatchesGrade(basis, grade)) continue;
@@ -369,10 +379,11 @@ internal static class MergeLogic
         range.Sort(sortCol.ToString());
     }
 
-    public static (XLWorkbook Workbook, MergeResult Result) BuildRatingWorkbook(string sourcePath, AdmissionGrade grade)
+    public static (XLWorkbook Workbook, MergeResult Result) BuildRatingWorkbook(
+        string sourcePath, AdmissionGrade grade, string? intakeTag = null)
     {
         var result = new MergeResult();
-        var (order, applicants) = ParseSource(sourcePath, result, grade);
+        var (order, applicants) = ParseSource(sourcePath, result, grade, intakeTag);
 
         var wbDst = new XLWorkbook();
         var sheetLastRow = new Dictionary<string, int>();
@@ -442,10 +453,11 @@ internal static class MergeLogic
         return (wbDst, result);
     }
 
-    public static (XLWorkbook Workbook, MergeResult Result) Merge(string sourcePath, string targetPath, AdmissionGrade grade)
+    public static (XLWorkbook Workbook, MergeResult Result) Merge(
+        string sourcePath, string targetPath, AdmissionGrade grade, string? intakeTag = null)
     {
         var result = new MergeResult();
-        var (order, newApplicants) = ParseSource(sourcePath, result, grade);
+        var (order, newApplicants) = ParseSource(sourcePath, result, grade, intakeTag);
 
         var wbDst = OpenWorkbookShared(targetPath);
 
