@@ -1,266 +1,109 @@
+using System;
+using System.IO;
+using System.Linq;
+using System.Threading.Tasks;
+using System.Windows.Forms;
 using ClosedXML.Excel;
 
 namespace CreateRating;
 
 public partial class Form1 : Form
 {
-    private string? _sourcePath;
-    private string? _targetPath;
-    private XLWorkbook? _resultWorkbook;
-    private MergeResult? _mergeResult;
-
-    // --- стан для блоку "перенесення оцінок з відомості" ---
-    private string? _ratingForScoresPath;
-    private string? _scoresPath;
-    private XLWorkbook? _scoresResultWorkbook;
-    private ScoresResult? _scoresResult;
-
     public Form1()
     {
         InitializeComponent();
 
-        // Підписуємо всі події вручну — надійніше, ніж покладатися на дизайнер.
+        menuBuild9.Click += (_, _) => BuildRating(AdmissionGrade.Grade9, "рейтинг_9клас.xlsm");
+        menuBuild11.Click += (_, _) => BuildRating(AdmissionGrade.Grade11, "рейтинг_11клас.xlsm");
+        menuUpdate9.Click += (_, _) => UpdateRating(AdmissionGrade.Grade9,
+            "Оберіть файл рейтингу 9 класу для оновлення", "рейтинг_9клас_оновлено.xlsm");
+        menuUpdate11.Click += (_, _) => UpdateRating(AdmissionGrade.Grade11,
+            "Оберіть файл рейтингу 11 класу для оновлення", "рейтинг_11клас_оновлено.xlsm");
 
-        btnProcess.Click += btnProcess_Click;
+        menuScores9.Click += (_, _) => ApplyScoresGrade9();
+        menuScores11.Click += (_, _) => ApplyScoresGrade11();
 
-        btnLoadRatingForScores.Click += btnLoadRatingForScores_Click;
-        btnLoadScores.Click += btnLoadScores_Click;
-        btnSaveScores.Click += btnSaveScores_Click;
+        menuPoints9.Click += (_, _) => ApplyPointsGrade9();
+        menuPoints11.Click += (_, _) => ApplyPointsGrade11();
 
-        btnProcess.Enabled = false;
-        lblReady.Visible = false;
-        btnSave.Visible = false;
+        menuSummary9.Click += (_, _) => BuildScoreSummary(AdmissionGrade.Grade9, "Відомість_оцінок_9клас.xlsx");
+        menuSummary11.Click += (_, _) => BuildScoreSummary(AdmissionGrade.Grade11, "Відомість_оцінок_11клас.xlsx");
 
-        lblScoresReady.Visible = false;
-        btnSaveScores.Visible = false;
+        // Додатковий набір (ДН1) — 9 та 11 класи
+        menuAddIntakeBuild9.Click += (_, _) => BuildRating(AdmissionGrade.Grade9, "рейтинг_9клас_додатковий_набір.xlsm", intakeTag: "ДН1");
+        menuAddIntakeUpdate9.Click += (_, _) => UpdateRating(AdmissionGrade.Grade9,
+            "Оберіть файл рейтингу 9 класу (додатковий набір) для оновлення",
+            "рейтинг_9клас_додатковий_набір_оновлено.xlsm", intakeTag: "ДН1");
+        menuAddIntakeScores9.Click += (_, _) => ApplyScoresGrade9(
+            "Оберіть файл рейтингу 9 класу (додатковий набір) для оновлення оцінок");
+
+        menuAddIntakeBuild11.Click += (_, _) => BuildRating(AdmissionGrade.Grade11, "рейтинг_11клас_додатковий_набір.xlsm", intakeTag: "ДН1");
+        menuAddIntakeUpdate11.Click += (_, _) => UpdateRating(AdmissionGrade.Grade11,
+            "Оберіть файл рейтингу 11 класу (додатковий набір) для оновлення",
+            "рейтинг_11клас_додатковий_набір_оновлено.xlsm", intakeTag: "ДН1");
+        menuAddIntakeScores11.Click += (_, _) => ApplyScoresGrade11(
+            "Оберіть файл рейтингу 11 класу (додатковий набір) для оновлення оцінок");
+
+        // Додатковий набір - 2 (ДН2) — лише 9 клас
+        menuAddIntake2Build9.Click += (_, _) => BuildRating(AdmissionGrade.Grade9, "рейтинг_9клас_додатковий_набір_2.xlsm", intakeTag: "ДН2");
+        menuAddIntake2Update9.Click += (_, _) => UpdateRating(AdmissionGrade.Grade9,
+            "Оберіть файл рейтингу 9 класу (додатковий набір - 2) для оновлення",
+            "рейтинг_9клас_додатковий_набір_2_оновлено.xlsm", intakeTag: "ДН2");
+        menuAddIntake2Scores9.Click += (_, _) => ApplyScoresGrade9(
+            "Оберіть файл рейтингу 9 класу (додатковий набір - 2) для оновлення оцінок");
     }
 
-    private void btnLoadExport_Click(object? sender, EventArgs e)
+    private void BuildRating(AdmissionGrade grade, string defaultFileName, string? intakeTag = null)
     {
-        using var dlg = new OpenFileDialog
+        using var exportDlg = new OpenFileDialog
         {
-            Title = "Оберіть файл експорту заяв",
+            Title = "Оберіть файл експорту заяв від адміністратора ЄДЕБО",
             Filter = "Excel файли (*.xlsx)|*.xlsx"
         };
-        if (dlg.ShowDialog() != DialogResult.OK) return;
+        if (exportDlg.ShowDialog() != DialogResult.OK) return;
 
-        _sourcePath = dlg.FileName;
-        lblExportFile.Text = Path.GetFileName(_sourcePath);
-        btnProcess.Enabled = true;
+        string sourcePath = exportDlg.FileName;
 
-        _resultWorkbook = null;
-        _mergeResult = null;
-        lblReady.Visible = false;
-        btnSave.Visible = false;
+        RunBackground(
+            () => MergeLogic.BuildRatingWorkbook(sourcePath, grade, intakeTag),
+            (workbook, result) => SaveRatingWorkbook(workbook, result, vbaSourcePath: null, defaultFileName));
     }
 
-    private void btnLoadTarget_Click(object? sender, EventArgs e)
+    private void UpdateRating(AdmissionGrade grade, string dialogTitle, string defaultFileName, string? intakeTag = null)
     {
-        using var dlg = new OpenFileDialog
+        using var exportDlg = new OpenFileDialog
         {
-            Title = "Оберіть файл рейтингу для оновлення (необов'язково)",
+            Title = "Оберіть файл експорту заяв від адміністратора ЄДЕБО",
+            Filter = "Excel файли (*.xlsx)|*.xlsx"
+        };
+        if (exportDlg.ShowDialog() != DialogResult.OK) return;
+
+        using var targetDlg = new OpenFileDialog
+        {
+            Title = dialogTitle,
             Filter = "Excel файли (*.xlsx;*.xlsm)|*.xlsx;*.xlsm"
         };
-        if (dlg.ShowDialog() != DialogResult.OK) return;
+        if (targetDlg.ShowDialog() != DialogResult.OK) return;
 
-        _targetPath = dlg.FileName;
-        lblTargetFile.Text = Path.GetFileName(_targetPath);
+        string sourcePath = exportDlg.FileName;
+        string targetPath = targetDlg.FileName;
 
-        _resultWorkbook = null;
-        _mergeResult = null;
-        lblReady.Visible = false;
-        btnSave.Visible = false;
+        RunBackground(
+            () => MergeLogic.Merge(sourcePath, targetPath, grade, intakeTag),
+            (workbook, result) => SaveRatingWorkbook(workbook, result, vbaSourcePath: targetPath, defaultFileName));
     }
 
-    private void btnProcess_Click(object? sender, EventArgs e)
+    private void RunBackground(
+        Func<(XLWorkbook Workbook, MergeResult Result)> work,
+        Action<XLWorkbook, MergeResult> onSuccess)
     {
-        if (_sourcePath == null)
-        {
-            MessageBox.Show("Спочатку оберіть файл експорту.", "Файл не обрано",
-                MessageBoxButtons.OK, MessageBoxIcon.Warning);
-            return;
-        }
-
         SetBusyState(true);
 
-        string src = _sourcePath;
-        string? tgt = _targetPath;
-
-        Task.Run(() => tgt == null
-                ? MergeLogic.BuildRatingWorkbook(src)
-                : MergeLogic.Merge(src, tgt))
-            .ContinueWith(t =>
-            {
-                Invoke(() =>
-                {
-                    SetBusyState(false);
-
-                    if (t.IsFaulted)
-                    {
-                        var ex = t.Exception?.GetBaseException() ?? new Exception("Невідома помилка.");
-                        MessageBox.Show(
-                            FriendlyError(ex),
-                            "Помилка обробки — виправте файл і спробуйте ще раз",
-                            MessageBoxButtons.OK, MessageBoxIcon.Error);
-                        return;
-                    }
-
-                    (_resultWorkbook, _mergeResult) = t.Result;
-                    lblReady.Visible = true;
-                    btnSave.Visible = true;
-
-                    if (_mergeResult!.UnmappedNames.Count > 0)
-                    {
-                        MessageBox.Show(
-                            "Оброблено успішно, але деякі назви КП не вдалось зіставити з кодом:\n\n" +
-                            string.Join("\n", _mergeResult.UnmappedNames),
-                            "Увага", MessageBoxButtons.OK, MessageBoxIcon.Warning);
-                    }
-                });
-            });
-    }
-
-    private void btnSave_Click(object? sender, EventArgs e)
-    {
-        if (_resultWorkbook == null) return;
-
-        using var dlg = new SaveFileDialog
-        {
-            Title = "Куди зберегти файл рейтингу",
-            Filter = "Excel файл з макросом (*.xlsm)|*.xlsm",
-            FileName = _targetPath == null ? "рейтинг.xlsm" : "рейтинг_оновлено.xlsm"
-        };
-        if (dlg.ShowDialog() != DialogResult.OK) return;
-
-        try
-        {
-            // 1. Зберігаємо книгу (дані) у пам'ять як звичайний xlsx.
-            byte[] xlsxBytes;
-            using (var ms = new MemoryStream())
-            {
-                _resultWorkbook.SaveAs(ms);
-                xlsxBytes = ms.ToArray();
-            }
-
-            // 2. Визначаємо ПАРУ "макрос + codeName", яка має бути узгодженою:
-            //    - якщо оновлювали наявний xlsm — беремо і макрос, і codeName з нього самого
-            //      (з англійським "ThisWorkbook" як проміжною здогадкою, якщо codeName не зчитався);
-            //    - інакше (створення нового файлу) — беремо вбудовану пару за замовчуванням,
-            //      яка завжди узгоджена між собою.
-            byte[] vbaBytes;
-            string codeName;
-
-            byte[]? extractedVba = _targetPath != null ? VbaEmbedder.TryExtractVbaProject(_targetPath) : null;
-            if (extractedVba != null)
-            {
-                vbaBytes = extractedVba;
-                codeName = VbaEmbedder.TryExtractWorkbookCodeName(_targetPath!)
-                           ?? VbaEmbedder.GetFallbackEnglishCodeName();
-            }
-            else
-            {
-                vbaBytes = VbaEmbedder.GetDefaultVbaProject();
-                codeName = VbaEmbedder.GetDefaultWorkbookCodeName();
-            }
-
-            // 3. Дописуємо макрос і виправляємо codeName книги — результат є повноцінним
-            //    робочим xlsm.
-            byte[] xlsmBytes = VbaEmbedder.AddVbaProject(xlsxBytes, vbaBytes, codeName);
-
-            File.WriteAllBytes(dlg.FileName, xlsmBytes);
-
-            MessageBox.Show(
-                $"Збережено з макросом!\nОновлено клітинок: {_mergeResult?.UpdatedCells}\nДодано рядків: {_mergeResult?.AddedRows}",
-                "Готово", MessageBoxButtons.OK, MessageBoxIcon.Information);
-        }
-        catch (Exception ex)
-        {
-            MessageBox.Show(
-                FriendlyError(ex) + "\n\nСпробуйте зберегти під іншою назвою або в іншу папку.",
-                "Не вдалося зберегти", MessageBoxButtons.OK, MessageBoxIcon.Error);
-        }
-    }
-
-    /// <summary>Вмикає/вимикає елементи керування на час обробки.</summary>
-    private void SetBusyState(bool busy)
-    {
-        btnLoadExport.Enabled = !busy;
-        btnLoadTarget.Enabled = !busy;
-        btnProcess.Enabled = !busy && _sourcePath != null;
-        Cursor = busy ? Cursors.WaitCursor : Cursors.Default;
-
-        if (busy)
-        {
-            lblReady.Visible = false;
-            btnSave.Visible = false;
-        }
-    }
-
-    /// <summary>Перетворює технічний виняток на зрозуміле повідомлення українською.</summary>
-    private static string FriendlyError(Exception ex)
-    {
-        return ex switch
-        {
-            InvalidOperationException => ex.Message,
-            FileNotFoundException => "Файл не знайдено. Можливо, його перемістили або видалили.",
-            IOException => "Не вдалося відкрити або зберегти файл.\nПеревірте, що він не відкритий зараз в Excel іншою програмою, " +
-                           "і що у вас є права на запис у цю папку.",
-            UnauthorizedAccessException => "Немає прав доступу до файлу або папки. Спробуйте інше розташування.",
-            FormatException => "Файл пошкоджений або має неочікуваний формат. Перевірте, що це коректний .xlsx/.xlsm файл.",
-            _ => "Сталася помилка: " + ex.Message
-        };
-    }
-
-    // ================= Блок: перенесення оцінок з відомості =================
-
-    private void btnLoadRatingForScores_Click(object? sender, EventArgs e)
-    {
-        using var dlg = new OpenFileDialog
-        {
-            Title = "Оберіть файл рейтингу для оновлення оцінок",
-            Filter = "Excel файли (*.xlsx;*.xlsm)|*.xlsx;*.xlsm"
-        };
-        if (dlg.ShowDialog() != DialogResult.OK) return;
-
-        _ratingForScoresPath = dlg.FileName;
-        lblRatingForScoresFile.Text = Path.GetFileName(_ratingForScoresPath);
-        TryStartScoresProcessing();
-    }
-
-    private void btnLoadScores_Click(object? sender, EventArgs e)
-    {
-        using var dlg = new OpenFileDialog
-        {
-            Title = "Оберіть файл відомості (результати співбесід)",
-            Filter = "Файли Word (*.doc;*.docx)|*.doc;*.docx"
-        };
-        if (dlg.ShowDialog() != DialogResult.OK) return;
-
-        _scoresPath = dlg.FileName;
-        lblScoresFile.Text = Path.GetFileName(_scoresPath);
-        TryStartScoresProcessing();
-    }
-
-    private void TryStartScoresProcessing()
-    {
-        if (_ratingForScoresPath == null || _scoresPath == null) return;
-
-        lblScoresReady.Visible = false;
-        btnSaveScores.Visible = false;
-        btnLoadRatingForScores.Enabled = false;
-        btnLoadScores.Enabled = false;
-        Cursor = Cursors.WaitCursor;
-
-        string ratingPath = _ratingForScoresPath;
-        string scoresPath = _scoresPath;
-
-        Task.Run(() => ScoresMerge.ApplyScores(ratingPath, scoresPath)).ContinueWith(t =>
+        Task.Run(work).ContinueWith(t =>
         {
             Invoke(() =>
             {
-                Cursor = Cursors.Default;
-                btnLoadRatingForScores.Enabled = true;
-                btnLoadScores.Enabled = true;
+                SetBusyState(false);
 
                 if (t.IsFaulted)
                 {
@@ -271,25 +114,183 @@ public partial class Form1 : Form
                     return;
                 }
 
-                (_scoresResultWorkbook, _scoresResult) = t.Result;
-                lblScoresReady.Visible = true;
-                btnSaveScores.Visible = true;
+                var (workbook, result) = t.Result;
 
-                string msg = $"Оновлено вступників: {_scoresResult!.UpdatedApplicants}\nОновлено клітинок: {_scoresResult.UpdatedCells}";
-                if (_scoresResult.NotFoundInRating.Count > 0)
+                if (result.UnmappedNames.Count > 0)
                 {
-                    msg += "\n\nЄ у відомості, але НЕ знайдено в рейтингу:\n" +
-                           string.Join("\n", _scoresResult.NotFoundInRating);
+                    MessageBox.Show(
+                        "Оброблено успішно, але деякі назви КП не вдалось зіставити з кодом:\n\n" +
+                        string.Join("\n", result.UnmappedNames),
+                        "Увага", MessageBoxButtons.OK, MessageBoxIcon.Warning);
                 }
-                MessageBox.Show(msg, "Оброблено", MessageBoxButtons.OK, MessageBoxIcon.Information);
+
+                onSuccess(workbook, result);
             });
         });
     }
 
-    private void btnSaveScores_Click(object? sender, EventArgs e)
+    private void SaveRatingWorkbook(XLWorkbook workbook, MergeResult result, string? vbaSourcePath, string defaultFileName)
     {
-        if (_scoresResultWorkbook == null) return;
+        using var dlg = new SaveFileDialog
+        {
+            Title = "Куди зберегти файл рейтингу",
+            Filter = "Excel файл з макросом (*.xlsm)|*.xlsm",
+            FileName = defaultFileName
+        };
+        if (dlg.ShowDialog() != DialogResult.OK) return;
 
+        try
+        {
+            byte[] xlsxBytes;
+            using (var ms = new MemoryStream())
+            {
+                workbook.SaveAs(ms);
+                xlsxBytes = ms.ToArray();
+            }
+
+            byte[]? extractedVba = vbaSourcePath != null ? VbaEmbedder.TryExtractVbaProject(vbaSourcePath) : null;
+            byte[] vbaBytes;
+            string codeName;
+
+            if (extractedVba != null)
+            {
+                vbaBytes = extractedVba;
+                codeName = VbaEmbedder.TryExtractWorkbookCodeName(vbaSourcePath!)
+                           ?? VbaEmbedder.GetFallbackEnglishCodeName();
+            }
+            else
+            {
+                vbaBytes = VbaEmbedder.GetDefaultVbaProject();
+                codeName = VbaEmbedder.GetDefaultWorkbookCodeName();
+            }
+
+            byte[] xlsmBytes = VbaEmbedder.AddVbaProject(xlsxBytes, vbaBytes, codeName);
+            File.WriteAllBytes(dlg.FileName, xlsmBytes);
+
+            string msg = $"Збережено з макросом!\nОновлено клітинок: {result.UpdatedCells}\nДодано рядків: {result.AddedRows}";
+
+            // ЗМІНЕНО: Тепер виводяться абсолютно всі записи без обмежень
+            if (result.DeletedRows > 0)
+            {
+                msg += $"\nВидалено (скасовано) рядків: {result.DeletedRows}\n\nКого видалено:\n";
+                msg += string.Join("\n", result.DeletedDetails);
+            }
+
+            MessageBox.Show(msg, "Готово", MessageBoxButtons.OK, MessageBoxIcon.Information);
+        }
+        catch (Exception ex)
+        {
+            MessageBox.Show(
+                FriendlyError(ex) + "\n\nСпробуйте зберегти під іншою назвою або в іншу папку.",
+                "Не вдалося зберегти", MessageBoxButtons.OK, MessageBoxIcon.Error);
+        }
+    }
+    private void ApplyScoresGrade9(string? ratingDialogTitle = null)
+    {
+        using var ratingDlg = new OpenFileDialog
+        {
+            Title = ratingDialogTitle ?? "Оберіть файл рейтингу 9 класу для оновлення оцінок",
+            Filter = "Excel файли (*.xlsx;*.xlsm)|*.xlsx;*.xlsm"
+        };
+        if (ratingDlg.ShowDialog() != DialogResult.OK) return;
+
+        using var scoresDlg = new OpenFileDialog
+        {
+            Title = "Оберіть файл відомості (Українська мова, Математика)",
+            Filter = "Файли Word (*.doc;*.docx)|*.doc;*.docx"
+        };
+        if (scoresDlg.ShowDialog() != DialogResult.OK) return;
+
+        RunScoresBackground(
+            () => ScoresMerge.ApplyScoresGrade9(ratingDlg.FileName, scoresDlg.FileName),
+            ratingDlg.FileName);
+    }
+
+    private void ApplyScoresGrade11(string? ratingDialogTitle = null)
+    {
+        using var ratingDlg = new OpenFileDialog
+        {
+            Title = ratingDialogTitle ?? "Оберіть файл рейтингу 11 класу для оновлення оцінок",
+            Filter = "Excel файли (*.xlsx;*.xlsm)|*.xlsx;*.xlsm"
+        };
+        if (ratingDlg.ShowDialog() != DialogResult.OK) return;
+
+        using var scoresDlg = new OpenFileDialog
+        {
+            Title = "Оберіть файл відомості (Українська мова, Математика, Історія Укр., 4-й предмет)",
+            Filter = "Файли Word (*.doc;*.docx)|*.doc;*.docx"
+        };
+        if (scoresDlg.ShowDialog() != DialogResult.OK) return;
+
+        RunScoresBackground(
+            () => ScoresMerge.ApplyScoresGrade11(ratingDlg.FileName, scoresDlg.FileName),
+            ratingDlg.FileName);
+    }
+
+    private void ApplyPointsGrade9() => ApplyAdditionalPoints(AdmissionGrade.Grade9);
+    private void ApplyPointsGrade11() => ApplyAdditionalPoints(AdmissionGrade.Grade11);
+
+    private void ApplyAdditionalPoints(AdmissionGrade grade)
+    {
+        using var ratingDlg = new OpenFileDialog
+        {
+            Title = grade == AdmissionGrade.Grade9
+                ? "Оберіть файл рейтингу 9 класу для внесення додаткового балу"
+                : "Оберіть файл рейтингу 11 класу для внесення додаткового балу",
+            Filter = "Excel файли (*.xlsx;*.xlsm)|*.xlsx;*.xlsm"
+        };
+        if (ratingDlg.ShowDialog() != DialogResult.OK) return;
+
+        using var pointsDlg = new OpenFileDialog
+        {
+            Title = "Оберіть файл з додатковим балом (ПК)",
+            Filter = "Файли Word (*.doc;*.docx)|*.doc;*.docx"
+        };
+        if (pointsDlg.ShowDialog() != DialogResult.OK) return;
+
+        RunScoresBackground(
+            () => ScoresMerge.ApplyAdditionalPoints(ratingDlg.FileName, pointsDlg.FileName, grade),
+            ratingDlg.FileName);
+    }
+
+    private void RunScoresBackground(
+        Func<(XLWorkbook Workbook, ScoresResult Result)> work,
+        string vbaSourcePath)
+    {
+        SetBusyState(true);
+
+        Task.Run(work).ContinueWith(t =>
+        {
+            Invoke(() =>
+            {
+                SetBusyState(false);
+
+                if (t.IsFaulted)
+                {
+                    var ex = t.Exception?.GetBaseException() ?? new Exception("Невідома помилка.");
+                    MessageBox.Show(FriendlyError(ex),
+                        "Помилка обробки — виправте файл і спробуйте ще раз",
+                        MessageBoxButtons.OK, MessageBoxIcon.Error);
+                    return;
+                }
+
+                var (workbook, result) = t.Result;
+
+                string msg = $"Оновлено вступників: {result.UpdatedApplicants}\nОновлено клітинок: {result.UpdatedCells}";
+                if (result.NotFoundInRating.Count > 0)
+                {
+                    msg += "\n\nЄ у відомості, але НЕ знайдено в рейтингу:\n" +
+                           string.Join("\n", result.NotFoundInRating);
+                }
+                MessageBox.Show(msg, "Оброблено", MessageBoxButtons.OK, MessageBoxIcon.Information);
+
+                SaveScoresWorkbook(workbook, vbaSourcePath);
+            });
+        });
+    }
+
+    private void SaveScoresWorkbook(XLWorkbook workbook, string vbaSourcePath)
+    {
         using var dlg = new SaveFileDialog
         {
             Title = "Куди зберегти файл рейтингу з оновленими оцінками",
@@ -303,18 +304,18 @@ public partial class Form1 : Form
             byte[] xlsxBytes;
             using (var ms = new MemoryStream())
             {
-                _scoresResultWorkbook.SaveAs(ms);
+                workbook.SaveAs(ms);
                 xlsxBytes = ms.ToArray();
             }
 
-            byte[]? extractedVba = VbaEmbedder.TryExtractVbaProject(_ratingForScoresPath!);
+            byte[]? extractedVba = VbaEmbedder.TryExtractVbaProject(vbaSourcePath);
             byte[] vbaBytes;
             string codeName;
 
             if (extractedVba != null)
             {
                 vbaBytes = extractedVba;
-                codeName = VbaEmbedder.TryExtractWorkbookCodeName(_ratingForScoresPath!)
+                codeName = VbaEmbedder.TryExtractWorkbookCodeName(vbaSourcePath)
                            ?? VbaEmbedder.GetFallbackEnglishCodeName();
             }
             else
@@ -335,5 +336,82 @@ public partial class Form1 : Form
                 FriendlyError(ex) + "\n\nСпробуйте зберегти під іншою назвою або в іншу папку.",
                 "Не вдалося зберегти", MessageBoxButtons.OK, MessageBoxIcon.Error);
         }
+    }
+
+    private void BuildScoreSummary(AdmissionGrade grade, string defaultFileName)
+    {
+        using var ratingDlg = new OpenFileDialog
+        {
+            Title = grade == AdmissionGrade.Grade9
+                ? "Оберіть файл рейтингу 9 класу"
+                : "Оберіть файл рейтингу 11 класу",
+            Filter = "Excel файли (*.xlsx;*.xlsm)|*.xlsx;*.xlsm"
+        };
+        if (ratingDlg.ShowDialog() != DialogResult.OK) return;
+
+        string ratingPath = ratingDlg.FileName;
+
+        SetBusyState(true);
+
+        Task.Run(() => ScoreSummary.BuildScoreSummary(ratingPath, grade)).ContinueWith(t =>
+        {
+            Invoke(() =>
+            {
+                SetBusyState(false);
+
+                if (t.IsFaulted)
+                {
+                    var ex = t.Exception?.GetBaseException() ?? new Exception("Невідома помилка.");
+                    MessageBox.Show(FriendlyError(ex),
+                        "Помилка обробки — виправте файл і спробуйте ще раз",
+                        MessageBoxButtons.OK, MessageBoxIcon.Error);
+                    return;
+                }
+
+                var (workbook, result) = t.Result;
+
+                using var saveDlg = new SaveFileDialog
+                {
+                    Title = "Куди зберегти зведену відомість оцінок",
+                    Filter = "Excel файл (*.xlsx)|*.xlsx",
+                    FileName = defaultFileName
+                };
+                if (saveDlg.ShowDialog() != DialogResult.OK) return;
+
+                try
+                {
+                    workbook.SaveAs(saveDlg.FileName);
+                    MessageBox.Show(
+                        $"Готово!\nАркушів оброблено: {result.SheetsScanned}\nУнікальних вступників: {result.UniqueApplicants}",
+                        "Готово", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                }
+                catch (Exception ex)
+                {
+                    MessageBox.Show(
+                        FriendlyError(ex) + "\n\nСпробуйте зберегти під іншою назвою або в іншу папку.",
+                        "Не вдалося зберегти", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                }
+            });
+        });
+    }
+
+    private void SetBusyState(bool busy)
+    {
+        menuStrip1.Enabled = !busy;
+        Cursor = busy ? Cursors.WaitCursor : Cursors.Default;
+    }
+
+    private static string FriendlyError(Exception ex)
+    {
+        return ex switch
+        {
+            InvalidOperationException => ex.Message,
+            FileNotFoundException => "Файл не знайдено. Можливо, його перемістили або видалили.",
+            IOException => "Не вдалося відкрити або зберегти файл.\nПеревірте, що він не відкритий зараз в Excel іншою програмою, " +
+                           "і що у вас є права на запис у цю папку.",
+            UnauthorizedAccessException => "Немає прав доступу до файлу або папки. Спробуйте інше розташування.",
+            FormatException => "Файл пошкоджений або має неочікуваний формат. Перевірте, що це коректний .xlsx/.xlsm файл.",
+            _ => "Сталася помилка: " + ex.Message
+        };
     }
 }

@@ -1,4 +1,7 @@
-﻿using System.IO.Compression;
+﻿using System;
+using System.IO;
+using System.IO.Compression;
+using System.Linq;
 using System.Reflection;
 using System.Xml.Linq;
 
@@ -8,26 +11,14 @@ internal static class VbaEmbedder
 {
     private const string ContentTypesNs = "http://schemas.openxmlformats.org/package/2006/content-types";
     private const string RelsNs = "http://schemas.openxmlformats.org/package/2006/relationships";
-    private const string MainNs = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
+    private const string SpreadsheetNs = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
     private const string VbaRelType = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/vbaProject";
     private const string MacroWorkbookContentType = "application/vnd.ms-excel.sheet.macroEnabled.main+xml";
     private const string VbaContentType = "application/vnd.ms-office.vbaProject";
 
-    // codeName об'єкта ThisWorkbook, з яким був записаний вбудований макрос за замовчуванням.
-    // Має точно збігатись із тим, що всередині Resources/DefaultMacro.bin, інакше
-    // Workbook_SheetChange не прив'яжеться до аркуша "ЦяКнига" в новому файлі.
     private const string DefaultWorkbookCodeName = "ЦяКнига";
+    private const string FallbackEnglishCodeName = "ThisWorkbook";
 
-    /// <summary>Стандартний англійський codeName, який Excel використовує, якщо кодне ім'я не вказане явно.</summary>
-    public static string GetFallbackEnglishCodeName() => "ThisWorkbook";
-
-    /// <summary>codeName, з яким узгоджений вбудований у застосунок макрос за замовчуванням.</summary>
-    public static string GetDefaultWorkbookCodeName() => DefaultWorkbookCodeName;
-
-    /// <summary>
-    /// Зчитує вбудований у застосунок макрос за замовчуванням
-    /// (файл Resources/DefaultMacro.bin, підключений як Embedded Resource).
-    /// </summary>
     public static byte[] GetDefaultVbaProject()
     {
         var asm = Assembly.GetExecutingAssembly();
@@ -43,10 +34,9 @@ internal static class VbaEmbedder
         return ms.ToArray();
     }
 
-    /// <summary>
-    /// Намагається витягнути xl/vbaProject.bin із уже наявного xlsm-файлу.
-    /// Повертає null, якщо файл не xlsm або макросу в ньому немає.
-    /// </summary>
+    public static string GetDefaultWorkbookCodeName() => DefaultWorkbookCodeName;
+    public static string GetFallbackEnglishCodeName() => FallbackEnglishCodeName;
+
     public static byte[]? TryExtractVbaProject(string path)
     {
         try
@@ -65,16 +55,9 @@ internal static class VbaEmbedder
             entryStream.CopyTo(outMs);
             return outMs.ToArray();
         }
-        catch
-        {
-            return null;
-        }
+        catch { return null; }
     }
 
-    /// <summary>
-    /// Намагається прочитати codeName аркуша ThisWorkbook (атрибут workbookPr/@codeName)
-    /// із уже наявного xlsm-файлу. Повертає null, якщо файл не xlsm або атрибут відсутній.
-    /// </summary>
     public static string? TryExtractWorkbookCodeName(string path)
     {
         try
@@ -90,20 +73,12 @@ internal static class VbaEmbedder
 
             using var entryStream = entry.Open();
             var doc = XDocument.Load(entryStream);
-            var workbookPr = doc.Root?.Element(XName.Get("workbookPr", MainNs));
-            string? codeName = (string?)workbookPr?.Attribute("codeName");
-            return string.IsNullOrWhiteSpace(codeName) ? null : codeName;
+            var workbookPr = doc.Root?.Element(XName.Get("workbookPr", SpreadsheetNs));
+            return (string?)workbookPr?.Attribute("codeName");
         }
-        catch
-        {
-            return null;
-        }
+        catch { return null; }
     }
 
-    /// <summary>
-    /// Бере готовий xlsx (як масив байтів) і дописує в нього vbaProject.bin разом з правильним
-    /// codeName для ThisWorkbook — результат є повноцінним xlsm-файлом з робочим макросом.
-    /// </summary>
     public static byte[] AddVbaProject(byte[] xlsxBytes, byte[] vbaProjectBytes, string workbookCodeName)
     {
         using var sourceMs = new MemoryStream(xlsxBytes);
@@ -146,10 +121,6 @@ internal static class VbaEmbedder
         return outputMs.ToArray();
     }
 
-    /// <summary>Перевантаження без явного codeName — використовує вбудований за замовчуванням.</summary>
-    public static byte[] AddVbaProject(byte[] xlsxBytes, byte[] vbaProjectBytes) =>
-        AddVbaProject(xlsxBytes, vbaProjectBytes, DefaultWorkbookCodeName);
-
     private static string ReadEntryText(ZipArchiveEntry entry)
     {
         using var stream = entry.Open();
@@ -173,24 +144,6 @@ internal static class VbaEmbedder
         sourceStream.CopyTo(destStream);
     }
 
-    private static string SetWorkbookCodeName(string xml, string codeName)
-    {
-        var doc = XDocument.Parse(xml);
-        var root = doc.Root!;
-        XName workbookPrName = XName.Get("workbookPr", MainNs);
-
-        var workbookPr = root.Element(workbookPrName);
-        if (workbookPr == null)
-        {
-            workbookPr = new XElement(workbookPrName);
-            root.AddFirst(workbookPr);
-        }
-
-        workbookPr.SetAttributeValue("codeName", codeName);
-
-        return "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\r\n" + doc.Root!.ToString(SaveOptions.DisableFormatting);
-    }
-
     private static string UpdateContentTypes(string xml)
     {
         var doc = XDocument.Parse(xml);
@@ -206,10 +159,7 @@ internal static class VbaEmbedder
             new XAttribute("PartName", "/xl/workbook.xml"),
             new XAttribute("ContentType", MacroWorkbookContentType)));
 
-        bool hasVbaDeclared = root.Elements(overrideName)
-            .Any(e => (string?)e.Attribute("PartName") == "/xl/vbaProject.bin");
-
-        if (!hasVbaDeclared)
+        if (!root.Elements(overrideName).Any(e => (string?)e.Attribute("PartName") == "/xl/vbaProject.bin"))
         {
             root.Add(new XElement(overrideName,
                 new XAttribute("PartName", "/xl/vbaProject.bin"),
@@ -225,22 +175,40 @@ internal static class VbaEmbedder
         var root = doc.Root!;
         XName relName = XName.Get("Relationship", RelsNs);
 
-        bool exists = root.Elements(relName).Any(e => (string?)e.Attribute("Type") == VbaRelType);
-        if (!exists)
+        if (!root.Elements(relName).Any(e => (string?)e.Attribute("Type") == VbaRelType))
         {
-            var existingIds = root.Elements(relName)
-                .Select(e => (string?)e.Attribute("Id"))
-                .Where(id => id != null)
-                .ToHashSet();
-
+            var existingIds = root.Elements(relName).Select(e => (string?)e.Attribute("Id")).Where(id => id != null).ToHashSet();
             int n = 1000;
             string newId;
-            do { newId = "rIdVba" + n; n++; } while (existingIds.Contains(newId));
+            do { newId = "rIdVba" + n++; } while (existingIds.Contains(newId));
 
             root.Add(new XElement(relName,
                 new XAttribute("Id", newId),
                 new XAttribute("Type", VbaRelType),
                 new XAttribute("Target", "vbaProject.bin")));
+        }
+
+        return "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\r\n" + doc.Root!.ToString(SaveOptions.DisableFormatting);
+    }
+
+    private static string SetWorkbookCodeName(string xml, string codeName)
+    {
+        var doc = XDocument.Parse(xml);
+        var root = doc.Root!;
+        XName workbookPrName = XName.Get("workbookPr", SpreadsheetNs);
+
+        var workbookPr = root.Element(workbookPrName);
+        if (workbookPr != null)
+        {
+            workbookPr.SetAttributeValue("codeName", codeName);
+        }
+        else
+        {
+            workbookPr = new XElement(workbookPrName, new XAttribute("codeName", codeName));
+            var anchor = root.Element(XName.Get("bookViews", SpreadsheetNs)) ?? root.Element(XName.Get("sheets", SpreadsheetNs));
+
+            if (anchor != null) anchor.AddBeforeSelf(workbookPr);
+            else root.AddFirst(workbookPr);
         }
 
         return "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\r\n" + doc.Root!.ToString(SaveOptions.DisableFormatting);

@@ -1,4 +1,8 @@
-﻿using System.Text.RegularExpressions;
+﻿using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Text.RegularExpressions;
 using ClosedXML.Excel;
 
 namespace CreateRating;
@@ -10,13 +14,21 @@ internal class CodeInfo
     public DateTime? EarliestTime;
 }
 
+internal enum AdmissionGrade
+{
+    Grade9,
+    Grade11
+}
+
 internal class Applicant
 {
+    public string Name { get; set; } = "";
     public string Contact { get; set; } = "";
     public string Email { get; set; } = "";
     public string Priv { get; set; } = "";
 
-    // Порядок появи кодів (для стабільного формування тексту у стовпчику J)
+    public DateTime SubmitTime { get; set; } = DateTime.MaxValue;
+
     public List<string> CodeOrder { get; } = new();
     public Dictionary<string, CodeInfo> CodeMap { get; } = new();
 }
@@ -25,8 +37,27 @@ internal class MergeResult
 {
     public int UpdatedCells;
     public int AddedRows;
+    public int DeletedRows;
+    public readonly List<string> DeletedDetails = new();
     public readonly List<string> Log = new();
     public readonly HashSet<string> UnmappedNames = new();
+}
+// ДОДАНО: Динамічні номери колонок залежно від класу
+internal static class Columns
+{
+    public const int Pib = 2;
+    public const int Email = 3;
+    public const int Contact = 4;
+    public const int Priv = 5;
+    public const int UM = 6;
+    public const int M = 7;
+
+    public static int History(AdmissionGrade g) => g == AdmissionGrade.Grade11 ? 8 : -1;
+    public static int Extra(AdmissionGrade g) => g == AdmissionGrade.Grade11 ? 9 : -1;
+    public static int PK(AdmissionGrade g) => g == AdmissionGrade.Grade11 ? 10 : 8;
+    public static int Rating(AdmissionGrade g) => g == AdmissionGrade.Grade11 ? 11 : 9;
+    public static int Codes(AdmissionGrade g) => g == AdmissionGrade.Grade11 ? 12 : 10;
+    public static int SortTime(AdmissionGrade g) => g == AdmissionGrade.Grade11 ? 13 : 11;
 }
 
 internal static class MergeLogic
@@ -58,6 +89,7 @@ internal static class MergeLogic
         ["Землевпорядкування"] = "зв",
         ["Туризм"] = "т",
         ["Організація перевезень та управління на автомобільному транспорті"] = "тт",
+        ["Організація перевезень та управління автомобільним транспортом"] = "тт", // <-- ДОДАНО НОВИЙ ВАРІАНТ
     };
 
     private static readonly string[] AllCodes =
@@ -70,28 +102,28 @@ internal static class MergeLogic
     private const string HeaderPriv = "Пільгові категорії";
     private const string HeaderType = "Тип пропозиції";
     private const string HeaderTime = "Час додання заяви до ЄДЕБО";
+    private const string HeaderBasis = "Вступ на основі";
+    private const string HeaderStatus = "Статус заявки";
 
-    // Значення стовпчика "Тип пропозиції" у файлі експорту.
-    // Усе, що не дорівнює TypeContract ("Небюджетна"), трактується як бюджетна ("Основна").
+    private const string BasisGrade9 = "Базова середня освіта";
+    private const string BasisGrade11Worker = "Кваліфікований робітник";
+    private const string BasisGrade11Full = "Повна загальна середня освіта";
+
+    private static bool MatchesGrade(string basis, AdmissionGrade grade) => grade switch
+    {
+        AdmissionGrade.Grade9 => basis == BasisGrade9,
+        AdmissionGrade.Grade11 => basis == BasisGrade11Worker || basis == BasisGrade11Full,
+        _ => false
+    };
+
     private const string TypeContract = "Небюджетна";
-
-    // Приставка, яка додається до коду спеціальності для небюджетної (контрактної) пропозиції.
     private const string ContractSuffix = "(к)";
-
-    // Прихована службова колонка (K), у якій зберігається найраніший час подання заяви
-    // до ЄДЕБО для цього вступника на цій спеціальності — використовується лише для сортування
-    // і має бути прихована від користувача.
-    private const int ColSortTime = 11;
     private const string SortHeaderText = "Час подання (службове)";
 
     private static string Normalize(string? s) =>
-        string.IsNullOrEmpty(s) ? "" : Regex.Replace(s.Trim(), @"\s+", " ");
+        string.IsNullOrEmpty(s) ? "" : Regex.Replace(s.Trim(), @"\s+", " ").ToLowerInvariant();
 
-    /// <summary>
-    /// Відкриває Excel-файл у режимі спільного доступу (щоб не заважати Excel тримати файл відкритим)
-    /// і повністю копіює його вміст у пам'ять, щоб книга залишалась робочою аж до збереження.
-    /// </summary>
-    internal static XLWorkbook OpenWorkbookShared(string path)
+    public static XLWorkbook OpenWorkbookShared(string path)
     {
         byte[] bytes;
         using (var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
@@ -101,9 +133,18 @@ internal static class MergeLogic
             bytes = ms.ToArray();
         }
 
-        // MemoryStream навмисно НЕ закриваємо через using — ClosedXML має
-        // залишатись здатним читати з нього аж до виклику SaveAs.
-        return new XLWorkbook(new MemoryStream(bytes));
+        try
+        {
+            return new XLWorkbook(new MemoryStream(bytes));
+        }
+        catch (System.IO.FileFormatException)
+        {
+            throw new FormatException(
+                $"Файл '{Path.GetFileName(path)}' має неправильний формат або пошкоджений.\n\n" +
+                "Якщо це файл експорту з ЄДЕБО, він часто завантажується у старому чи веб-форматі. " +
+                "Відкрийте його у звичайному Excel, натисніть 'Файл -> Зберегти як' і " +
+                "обов'язково оберіть формат 'Книга Excel (*.xlsx)'.");
+        }
     }
 
     private static Dictionary<string, int> GetHeaderMap(IXLWorksheet ws, int headerRow)
@@ -118,7 +159,6 @@ internal static class MergeLogic
             if (h.Length > 0 && !map.ContainsKey(h))
                 map[h] = c;
         }
-
         return map;
     }
 
@@ -127,9 +167,17 @@ internal static class MergeLogic
         if (headerMap.TryGetValue(name, out int col))
             return col;
 
-        throw new InvalidOperationException(
-            $"У файлі експорту не знайдено стовпчик \"{name}\" у першому рядку. " +
-            $"Наявні заголовки: {string.Join(", ", headerMap.Keys)}");
+        throw new InvalidOperationException($"У файлі експорту не знайдено стовпчик \"{name}\".");
+    }
+
+    private static int FindColumnPartialOrDefault(Dictionary<string, int> map, params string[] keywords)
+    {
+        foreach (var kw in keywords)
+        {
+            var match = map.Keys.FirstOrDefault(k => k.Contains(kw, StringComparison.OrdinalIgnoreCase));
+            if (match != null) return map[match];
+        }
+        return -1;
     }
 
     private static CodeInfo GetOrCreateCodeInfo(Applicant app, string code)
@@ -143,17 +191,9 @@ internal static class MergeLogic
         return info;
     }
 
-    /// <summary>Прибирає приставку "(к)" з коду, щоб отримати назву аркуша.</summary>
     private static string BaseCode(string entry) =>
-        entry.EndsWith(ContractSuffix, StringComparison.Ordinal)
-            ? entry[..^ContractSuffix.Length]
-            : entry;
+        entry.EndsWith(ContractSuffix, StringComparison.Ordinal) ? entry[..^ContractSuffix.Length] : entry;
 
-    /// <summary>
-    /// Формує список записів для стовпчика J для вступника: код без приставки — якщо є
-    /// бюджетна пропозиція на цю спеціальність, код з приставкою "(к)" — якщо є небюджетна.
-    /// Якщо є обидві, буде два записи: "птб, птб(к)".
-    /// </summary>
     private static List<string> BuildCodesList(Applicant app)
     {
         var parts = new List<string>();
@@ -169,7 +209,7 @@ internal static class MergeLogic
     private static string BuildCodesText(Applicant app) => string.Join(", ", BuildCodesList(app));
 
     private static (List<string> Order, Dictionary<string, Applicant> Applicants) ParseSource(
-        string sourcePath, MergeResult result)
+        string sourcePath, MergeResult result, AdmissionGrade grade, string? intakeTag = null)
     {
         using var wbSrc = OpenWorkbookShared(sourcePath);
         var wsSrc = wbSrc.Worksheet(1);
@@ -180,80 +220,136 @@ internal static class MergeLogic
         int colContact = FindColumn(headerMap, HeaderContact);
         int colEmail = FindColumn(headerMap, HeaderEmail);
         int colPriv = FindColumn(headerMap, HeaderPriv);
-        int colType = FindColumn(headerMap, HeaderType);
-        int colTime = FindColumn(headerMap, HeaderTime);
+        int colBasis = FindColumn(headerMap, HeaderBasis);
+        int colStatus = FindColumn(headerMap, HeaderStatus);
 
-        var order = new List<string>();
+        int colType = FindColumnPartialOrDefault(headerMap, "тип пропозиції");
+        int colTime = FindColumnPartialOrDefault(headerMap, "час додання", "дата подання", "дата та час");
+
+        // ДОДАНО: Колонки для бюджету та контракту
+        int colBudget = FindColumnPartialOrDefault(headerMap, "претендує на бюджет");
+        int colContract = FindColumnPartialOrDefault(headerMap, "претендує на контракт");
+
         var applicants = new Dictionary<string, Applicant>();
-
         var lastUsedSrc = wsSrc.LastRowUsed();
         int lastRowSrc = lastUsedSrc?.RowNumber() ?? 1;
+        var sortedKeys = NameToCode.Keys.OrderByDescending(k => k.Length).ToList();
 
         for (int r = 2; r <= lastRowSrc; r++)
         {
+            string status = wsSrc.Cell(r, colStatus).GetString().Trim();
+            if (status.Contains("Скасовано", StringComparison.OrdinalIgnoreCase)) continue;
+
             string kpFull = wsSrc.Cell(r, colKp).GetString().Trim();
             string pib = wsSrc.Cell(r, colPib).GetString().Trim();
             if (kpFull.Length == 0 || pib.Length == 0) continue;
-            if (!kpFull.Contains("Правобережний кампус")) continue;
+            if (!kpFull.Contains("Правобережний кампус", StringComparison.OrdinalIgnoreCase)) continue;
 
-            string baseName = kpFull.Replace("(Правобережний кампус)", "").Trim();
-            if (!NameToCode.TryGetValue(baseName, out var code))
+            // ДОДАНО: підтримка кількох хвиль "додаткового набору", позначених міткою "ДНx" у назві КП
+            // (напр. "ДН1", "ДН2"). Звичайний набір виключає БУДЬ-ЯКУ позначену заявку;
+            // кожна хвиля додаткового набору бере лише заявки зі своєю конкретною міткою.
+            bool hasAnyIntakeTag = Regex.IsMatch(kpFull, @"ДН\d+", RegexOptions.IgnoreCase);
+            bool matchesRequestedTag = intakeTag != null && kpFull.Contains(intakeTag, StringComparison.OrdinalIgnoreCase);
+
+            if (intakeTag == null && hasAnyIntakeTag) continue;
+            if (intakeTag != null && !matchesRequestedTag) continue;
+
+            string basis = wsSrc.Cell(r, colBasis).GetString().Trim();
+            if (!MatchesGrade(basis, grade)) continue;
+
+            string type = colType > 0 ? wsSrc.Cell(r, colType).GetString().Trim() : "";
+
+            bool isNonBudget = kpFull.Contains("Небюджетна", StringComparison.OrdinalIgnoreCase) ||
+                               type.Contains("Небюджетна", StringComparison.OrdinalIgnoreCase);
+
+            // ДОДАНО: Спеціальна логіка "Основна + Претендує на контракт/бюджет" для 9 класу
+            if (grade == AdmissionGrade.Grade9 && type.Equals("Основна", StringComparison.OrdinalIgnoreCase))
             {
-                result.UnmappedNames.Add(baseName);
+                string wantsBudget = colBudget > 0 ? wsSrc.Cell(r, colBudget).GetString().Trim().ToLowerInvariant() : "";
+                string wantsContract = colContract > 0 ? wsSrc.Cell(r, colContract).GetString().Trim().ToLowerInvariant() : "";
+
+                if (wantsContract == "так" && wantsBudget == "ні")
+                {
+                    isNonBudget = true; // Якщо претендує ТІЛЬКИ на контракт -> Небюджетна (з приставкою 'к')
+                }
+                else if (wantsContract == "так" && wantsBudget == "так")
+                {
+                    isNonBudget = false; // Якщо на обидва -> залишаємо як Бюджетна (Основна)
+                }
+            }
+
+            string? baseCode = null;
+            foreach (var key in sortedKeys)
+            {
+                if (kpFull.IndexOf(key, StringComparison.OrdinalIgnoreCase) >= 0)
+                {
+                    baseCode = NameToCode[key];
+                    break;
+                }
+            }
+
+            if (baseCode == null)
+            {
+                result.UnmappedNames.Add(kpFull);
                 continue;
             }
+
+            string displayCode = isNonBudget ? $"{baseCode}(к)" : baseCode;
 
             string contact = wsSrc.Cell(r, colContact).GetString().Trim();
             string email = wsSrc.Cell(r, colEmail).GetString().Trim();
             string priv = wsSrc.Cell(r, colPriv).GetString().Trim();
-            string type = wsSrc.Cell(r, colType).GetString().Trim();
-
-            DateTime? time = null;
-            var timeCell = wsSrc.Cell(r, colTime);
-            if (!timeCell.IsEmpty())
-            {
-                try { time = timeCell.GetDateTime(); }
-                catch
-                {
-                    if (DateTime.TryParse(timeCell.GetString(), out var parsed)) time = parsed;
-                }
-            }
-
             string pibNorm = Normalize(pib);
+
             if (!applicants.TryGetValue(pibNorm, out var app))
             {
-                app = new Applicant();
+                app = new Applicant { Name = pib };
                 applicants[pibNorm] = app;
-                order.Add(pibNorm);
             }
 
-            if (app.Contact.Length == 0 && contact.Length > 0) app.Contact = contact;
-            if (app.Email.Length == 0 && email.Length > 0) app.Email = email;
-            if (app.Priv.Length == 0 && priv.Length > 0) app.Priv = priv;
+            if (string.IsNullOrEmpty(app.Contact) && contact.Length > 0) app.Contact = contact;
+            if (string.IsNullOrEmpty(app.Email) && email.Length > 0) app.Email = email;
+            if (string.IsNullOrEmpty(app.Priv) && priv.Length > 0) app.Priv = priv;
 
-            var info = GetOrCreateCodeInfo(app, code);
-            if (type == TypeContract) info.Contract = true;
+            var info = GetOrCreateCodeInfo(app, baseCode);
+            if (isNonBudget) info.Contract = true;
             else info.Budget = true;
 
-            if (time.HasValue && (!info.EarliestTime.HasValue || time.Value < info.EarliestTime.Value))
-                info.EarliestTime = time.Value;
+            if (colTime > 0)
+            {
+                var timeCell = wsSrc.Cell(r, colTime);
+                DateTime? time = null;
+                if (!timeCell.IsEmpty())
+                {
+                    try { time = timeCell.GetDateTime(); }
+                    catch { if (DateTime.TryParse(timeCell.GetString(), out var parsed)) time = parsed; }
+                }
+
+                if (time.HasValue && (!info.EarliestTime.HasValue || time.Value < info.EarliestTime.Value))
+                    info.EarliestTime = time.Value;
+            }
         }
+
+        var order = applicants.Values
+            .OrderBy(a => a.SubmitTime)
+            .ThenBy(a => a.Name)
+            .Select(a => Normalize(a.Name))
+            .ToList();
 
         return (order, applicants);
     }
 
-    /// <summary>Додає заголовок службової колонки сортування, якщо його ще немає (для старих файлів).</summary>
-    private static void EnsureSortColumnHeader(IXLWorksheet ws)
+    private static void EnsureSortColumnHeader(IXLWorksheet ws, AdmissionGrade grade)
     {
-        var headerCell = ws.Cell(3, ColSortTime);
+        int sortCol = Columns.SortTime(grade);
+        var headerCell = ws.Cell(3, sortCol);
         if (headerCell.GetString().Trim().Length == 0)
         {
             headerCell.Value = SortHeaderText;
-            ws.Column(ColSortTime).Hide();
+            ws.Column(sortCol).Hide();
         }
     }
 
-    /// <summary>Записує у службову клітинку сортування найраніший з відомих часів.</summary>
     private static void UpdateSortCell(IXLCell cell, DateTime candidate)
     {
         bool shouldSet = true;
@@ -264,41 +360,30 @@ internal static class MergeLogic
                 var existing = cell.GetDateTime();
                 shouldSet = candidate < existing;
             }
-            catch
-            {
-                shouldSet = true; // у клітинці було щось некоректне — перезаписуємо
-            }
+            catch { shouldSet = true; }
         }
         if (shouldSet) cell.Value = candidate;
     }
 
-    /// <summary>
-    /// Сортує рядки з даними (4..lastRow) аркуша за службовою колонкою "Час подання"
-    /// (ColSortTime), від найранішого до найпізнішого. Використовує вбудований Range.Sort,
-    /// тому переносяться цілі рядки разом з усіма стовпчиками й форматуванням.
-    /// </summary>
-    private static void SortSheetByTime(IXLWorksheet ws)
+    private static void SortSheetByTime(IXLWorksheet ws, AdmissionGrade grade)
     {
+        int sortCol = Columns.SortTime(grade);
         var lastUsedRow = ws.LastRowUsed();
         int maxRow = lastUsedRow?.RowNumber() ?? 3;
-        if (maxRow <= 3) return; // немає даних для сортування
+        if (maxRow <= 3) return;
 
         var lastUsedCol = ws.LastColumnUsed();
-        int maxCol = Math.Max(lastUsedCol?.ColumnNumber() ?? ColSortTime, ColSortTime);
+        int maxCol = Math.Max(lastUsedCol?.ColumnNumber() ?? sortCol, sortCol);
 
         var range = ws.Range(4, 1, maxRow, maxCol);
-        // Індекс колонки для Sort() задається відносно початку діапазону (тут діапазон
-        // починається з колонки 1, тому відносний індекс дорівнює ColSortTime).
-        range.Sort(ColSortTime.ToString());
+        range.Sort(sortCol.ToString());
     }
 
-    /// <summary>
-    /// Створює нову книгу "рейтинг" з нуля лише на основі файлу експорту.
-    /// </summary>
-    public static (XLWorkbook Workbook, MergeResult Result) BuildRatingWorkbook(string sourcePath)
+    public static (XLWorkbook Workbook, MergeResult Result) BuildRatingWorkbook(
+        string sourcePath, AdmissionGrade grade, string? intakeTag = null)
     {
         var result = new MergeResult();
-        var (order, applicants) = ParseSource(sourcePath, result);
+        var (order, applicants) = ParseSource(sourcePath, result, grade, intakeTag);
 
         var wbDst = new XLWorkbook();
         var sheetLastRow = new Dictionary<string, int>();
@@ -308,21 +393,30 @@ internal static class MergeLogic
             var ws = wbDst.Worksheets.Add(code);
 
             ws.Cell(3, 1).Value = "№ з/п";
-            ws.Cell(3, 2).Value = "Вступник";
-            ws.Cell(3, 3).Value = "Електронна адреса";
-            ws.Cell(3, 4).Value = "Контактний номер";
-            ws.Cell(3, 5).Value = "Пільгові категорії";
-            ws.Cell(3, 6).Value = "УМ";
-            ws.Cell(3, 7).Value = "М";
-            ws.Cell(3, 8).Value = "ПК";
-            ws.Cell(3, 9).Value = "Рейтинг";
-            ws.Cell(3, ColSortTime).Value = SortHeaderText;
-            ws.Range(3, 1, 3, 9).Style.Font.Bold = true;
-            ws.Column(2).Width = 45;
-            ws.Column(3).Width = 30;
-            ws.Column(4).Width = 30;
-            ws.Column(10).Width = 20;
-            ws.Column(ColSortTime).Hide();
+            ws.Cell(3, Columns.Pib).Value = "Вступник";
+            ws.Cell(3, Columns.Email).Value = "Електронна адреса";
+            ws.Cell(3, Columns.Contact).Value = "Контактний номер";
+            ws.Cell(3, Columns.Priv).Value = "Пільгові категорії";
+            ws.Cell(3, Columns.UM).Value = "УМ";
+            ws.Cell(3, Columns.M).Value = "М";
+
+            if (grade == AdmissionGrade.Grade11)
+            {
+                ws.Cell(3, Columns.History(grade)).Value = "Історія Укр.";
+                ws.Cell(3, Columns.Extra(grade)).Value = "4 ПР";
+            }
+
+            ws.Cell(3, Columns.PK(grade)).Value = "ПК";
+            ws.Cell(3, Columns.Rating(grade)).Value = "Рейтинг";
+            ws.Cell(3, Columns.Codes(grade)).Value = "Назва КП";
+            ws.Cell(3, Columns.SortTime(grade)).Value = SortHeaderText;
+
+            ws.Range(3, 1, 3, Columns.SortTime(grade)).Style.Font.Bold = true;
+            ws.Column(Columns.Pib).Width = 45;
+            ws.Column(Columns.Email).Width = 30;
+            ws.Column(Columns.Contact).Width = 30;
+            ws.Column(Columns.Codes(grade)).Width = 20;
+            ws.Column(Columns.SortTime(grade)).Hide();
 
             sheetLastRow[code] = 3;
         }
@@ -332,21 +426,21 @@ internal static class MergeLogic
             var app = applicants[pibNorm];
             string codesText = BuildCodesText(app);
 
-            foreach (var code in app.CodeOrder)
+            foreach (var baseCode in app.CodeOrder)
             {
-                var ws = wbDst.Worksheet(code);
-                int newRow = sheetLastRow[code] + 1;
+                var ws = wbDst.Worksheet(baseCode);
+                int newRow = sheetLastRow[baseCode] + 1;
 
-                ws.Cell(newRow, 2).Value = pibNorm;
-                ws.Cell(newRow, 3).Value = app.Email;
-                ws.Cell(newRow, 4).Value = app.Contact;
-                ws.Cell(newRow, 5).Value = app.Priv;
-                ws.Cell(newRow, 10).Value = codesText;
+                ws.Cell(newRow, Columns.Pib).Value = app.Name;
+                ws.Cell(newRow, Columns.Email).Value = app.Email;
+                ws.Cell(newRow, Columns.Contact).Value = app.Contact;
+                ws.Cell(newRow, Columns.Priv).Value = app.Priv;
+                ws.Cell(newRow, Columns.Codes(grade)).Value = codesText;
 
-                if (app.CodeMap[code].EarliestTime is DateTime t)
-                    ws.Cell(newRow, ColSortTime).Value = t;
+                if (app.CodeMap[baseCode].EarliestTime is DateTime t)
+                    ws.Cell(newRow, Columns.SortTime(grade)).Value = t;
 
-                sheetLastRow[code] = newRow;
+                sheetLastRow[baseCode] = newRow;
                 result.AddedRows++;
             }
 
@@ -354,143 +448,109 @@ internal static class MergeLogic
         }
 
         foreach (var code in AllCodes)
-            SortSheetByTime(wbDst.Worksheet(code));
+            SortSheetByTime(wbDst.Worksheet(code), grade);
 
         return (wbDst, result);
     }
 
-    /// <summary>
-    /// Оновлює вже наявний файл "рейтинг": дописує нових вступників і синхронізує
-    /// список спеціальностей (стовпчик J) для тих, хто вже є, після чого пересортовує
-    /// кожен аркуш за часом подання заяви до ЄДЕБО.
-    /// </summary>
-    public static (XLWorkbook Workbook, MergeResult Result) Merge(string sourcePath, string targetPath)
+    public static (XLWorkbook Workbook, MergeResult Result) Merge(
+        string sourcePath, string targetPath, AdmissionGrade grade, string? intakeTag = null)
     {
         var result = new MergeResult();
-        var (order, applicants) = ParseSource(sourcePath, result);
+        var (order, newApplicants) = ParseSource(sourcePath, result, grade, intakeTag);
 
         var wbDst = OpenWorkbookShared(targetPath);
 
         var codeSheetName = new Dictionary<string, string>();
         foreach (var code in AllCodes)
         {
-            if (wbDst.Worksheets.Contains(code)) codeSheetName[code] = code;
+            if (wbDst.Worksheets.Contains(code)) codeSheetName[code] = wbDst.Worksheet(code).Name;
             else result.Log.Add($"УВАГА: не знайдено аркуш для коду '{code}' — пропущено.");
         }
 
-        var sheetPibRow = new Dictionary<string, Dictionary<string, int>>();
-        var sheetLastRow = new Dictionary<string, int>();
+        var processed = new HashSet<(string PibNorm, string Code)>();
 
-        foreach (var sheetName in codeSheetName.Values.Distinct())
+        foreach (var code in AllCodes)
         {
+            if (!codeSheetName.TryGetValue(code, out var sheetName)) continue;
+
             var ws = wbDst.Worksheet(sheetName);
-            EnsureSortColumnHeader(ws);
+            EnsureSortColumnHeader(ws, grade);
 
-            var map = new Dictionary<string, int>();
-            int lastRow = 3;
-            var lastUsed = ws.LastRowUsed();
-            int maxR = lastUsed?.RowNumber() ?? 3;
+            int maxRow = ws.LastRowUsed()?.RowNumber() ?? 3;
 
-            for (int r = 4; r <= maxR; r++)
+            for (int r = maxRow; r >= 4; r--)
             {
-                string v = ws.Cell(r, 2).GetString().Trim();
-                if (v.Length > 0)
-                {
-                    map[Normalize(v)] = r;
-                    lastRow = r;
-                }
-            }
+                string pib = ws.Cell(r, Columns.Pib).GetString().Trim();
+                if (string.IsNullOrEmpty(pib)) continue;
 
-            sheetPibRow[sheetName] = map;
-            sheetLastRow[sheetName] = lastRow;
+                string pibNorm = Normalize(pib);
+
+                if (!newApplicants.TryGetValue(pibNorm, out var newApp) || !newApp.CodeMap.ContainsKey(code))
+                {
+                    ws.Row(r).Delete();
+                    result.DeletedRows++;
+                    result.DeletedDetails.Add($"• {pib} (з аркуша '{sheetName}')");
+                    continue;
+                }
+
+                processed.Add((pibNorm, code));
+                string newCodesText = BuildCodesText(newApp);
+
+                if (ws.Cell(r, Columns.Codes(grade)).GetString() != newCodesText)
+                {
+                    ws.Cell(r, Columns.Codes(grade)).Value = newCodesText;
+                    result.UpdatedCells++;
+                }
+
+                if (ws.Cell(r, Columns.Email).GetString().Length == 0 && newApp.Email.Length > 0)
+                    ws.Cell(r, Columns.Email).Value = newApp.Email;
+                if (ws.Cell(r, Columns.Contact).GetString().Length == 0 && newApp.Contact.Length > 0)
+                    ws.Cell(r, Columns.Contact).Value = newApp.Contact;
+                if (ws.Cell(r, Columns.Priv).GetString().Length == 0 && newApp.Priv.Length > 0)
+                    ws.Cell(r, Columns.Priv).Value = newApp.Priv;
+
+                if (newApp.CodeMap.TryGetValue(code, out var info) && info.EarliestTime is DateTime newTime)
+                    UpdateSortCell(ws.Cell(r, Columns.SortTime(grade)), newTime);
+            }
+        }
+
+        var sheetLastRow = new Dictionary<string, int>();
+        foreach (var code in AllCodes)
+        {
+            if (codeSheetName.TryGetValue(code, out var sn))
+                sheetLastRow[code] = wbDst.Worksheet(sn).LastRowUsed()?.RowNumber() ?? 3;
         }
 
         foreach (var pibNorm in order)
         {
-            var app = applicants[pibNorm];
-            var newEntries = BuildCodesList(app); // напр. ["птб", "птб(к)"]
+            var newApp = newApplicants[pibNorm];
+            string newCodesText = BuildCodesText(newApp);
 
-            // Шукаємо вже наявний список у J (може містити коди з попередніх вивантажень).
-            string existingText = "";
-            foreach (var entry in newEntries)
+            foreach (var baseCode in newApp.CodeOrder)
             {
-                string baseCode = BaseCode(entry);
-                if (!codeSheetName.TryGetValue(baseCode, out var sheetName)) continue;
-                if (sheetPibRow[sheetName].TryGetValue(pibNorm, out int row))
-                {
-                    var val = wbDst.Worksheet(sheetName).Cell(row, 10).GetString();
-                    if (val.Length > 0) { existingText = val; break; }
-                }
-            }
-
-            var entries = existingText.Length == 0
-                ? new List<string>()
-                : existingText.Split(',').Select(s => s.Trim()).Where(s => s.Length > 0).ToList();
-
-            bool changed = false;
-            foreach (var entry in newEntries)
-            {
-                if (!entries.Contains(entry))
-                {
-                    entries.Add(entry);
-                    changed = true;
-                }
-            }
-
-            string newText = string.Join(", ", entries);
-
-            foreach (var entry in entries)
-            {
-                string baseCode = BaseCode(entry);
+                if (processed.Contains((pibNorm, baseCode))) continue;
                 if (!codeSheetName.TryGetValue(baseCode, out var sheetName)) continue;
 
                 var ws = wbDst.Worksheet(sheetName);
-                var map = sheetPibRow[sheetName];
-                app.CodeMap.TryGetValue(baseCode, out var info);
+                int newRow = sheetLastRow[baseCode] + 1;
 
-                if (map.TryGetValue(pibNorm, out int row))
-                {
-                    string oldJ = ws.Cell(row, 10).GetString();
-                    if (oldJ != newText)
-                    {
-                        ws.Cell(row, 10).Value = newText;
-                        result.UpdatedCells++;
-                    }
-                    if (ws.Cell(row, 3).GetString().Length == 0 && app.Email.Length > 0)
-                        ws.Cell(row, 3).Value = app.Email;
-                    if (ws.Cell(row, 4).GetString().Length == 0 && app.Contact.Length > 0)
-                        ws.Cell(row, 4).Value = app.Contact;
-                    if (ws.Cell(row, 5).GetString().Length == 0 && app.Priv.Length > 0)
-                        ws.Cell(row, 5).Value = app.Priv;
+                ws.Cell(newRow, Columns.Pib).Value = newApp.Name;
+                ws.Cell(newRow, Columns.Email).Value = newApp.Email;
+                ws.Cell(newRow, Columns.Contact).Value = newApp.Contact;
+                ws.Cell(newRow, Columns.Priv).Value = newApp.Priv;
+                ws.Cell(newRow, Columns.Codes(grade)).Value = newCodesText;
 
-                    if (info?.EarliestTime is DateTime newTime)
-                        UpdateSortCell(ws.Cell(row, ColSortTime), newTime);
-                }
-                else
-                {
-                    int newRow = sheetLastRow[sheetName] + 1;
-                    ws.Cell(newRow, 2).Value = pibNorm;
-                    ws.Cell(newRow, 3).Value = app.Email;
-                    ws.Cell(newRow, 4).Value = app.Contact;
-                    ws.Cell(newRow, 5).Value = app.Priv;
-                    ws.Cell(newRow, 10).Value = newText;
+                if (newApp.CodeMap.TryGetValue(baseCode, out var info) && info.EarliestTime is DateTime t)
+                    ws.Cell(newRow, Columns.SortTime(grade)).Value = t;
 
-                    if (info?.EarliestTime is DateTime t)
-                        ws.Cell(newRow, ColSortTime).Value = t;
-
-                    sheetLastRow[sheetName] = newRow;
-                    map[pibNorm] = newRow;
-                    result.AddedRows++;
-                    result.Log.Add($"Новий рядок: {pibNorm} -> аркуш \"{sheetName}\"");
-                }
+                sheetLastRow[baseCode] = newRow;
+                result.AddedRows++;
             }
-
-            if (changed)
-                result.Log.Add($"Оновлено список КП для {pibNorm}: {newText}");
         }
 
         foreach (var sheetName in codeSheetName.Values.Distinct())
-            SortSheetByTime(wbDst.Worksheet(sheetName));
+            SortSheetByTime(wbDst.Worksheet(sheetName), grade);
 
         return (wbDst, result);
     }
